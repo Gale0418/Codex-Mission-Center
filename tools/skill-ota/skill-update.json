@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "repository": "Gale0418/Codex-Mission-Center",
+  "skill": "mission-center",
+  "version": "0.5.2",
+  "mode": "native",
+  "auto_check": true,
+  "private": false,
+  "tag_prefix": "v",
+  "package_root": "tools/skill-ota",
+  "package_paths": []
+}

@@ -1,6 +1,8 @@
 ---
 name: mission-center
 description: Use when a high-impact or multi-step goal needs clarification, research, planning, approval, or MissionCenter recovery. Skip single-step, generic plan/continue, and explanation/quotation only.
+metadata:
+  version: 0.5.2
 ---
 
 # Mission Center｜意圖／風險路由
@@ -52,3 +54,9 @@ source checkout 的 **Maintainer-only** pre-commit 是 check-only；可安裝於
 - [規格化](references/normalization-rules.md)｜[最佳化](references/optimization-protocol.md)｜[最佳化路由](references/optimization-routing.md)｜[平台支援](references/platform-support.md)
 - [專案生命週期](references/project-lifecycle.md)｜[研究](references/research-protocol.md)｜[Runtime 協定](references/runtime-agent-protocol.md)｜[Runtime 相容性矩陣](references/runtime-compatibility-matrix.md)
 - [煙霧測試目錄](references/smoke-test-catalog.md)｜[煙霧測試模式](references/smoke-test-patterns.md)｜[快照格式](references/snapshot-format.md)｜[任務種子](references/task-seeding.md)｜[任務工作區](references/task-workspace.md)｜[視覺 HUD](references/visual-hub.md)
+
+## 選用版本維護（預設離線）
+
+正常任務、Hook 與正式 Rust Plugin 維持離線；不得在使用 Skill 時自行下載或執行外部工具。只有使用者明確啟用 GALE_MISSION_CENTER_OTA=1、指定已審查的 source-only OTA companion 與實際已安裝 native plugin root，且允許網路時，才可每 session 呼叫一次其 check --automatic；只提醒 UPDATE_AVAILABLE，其餘靜默。未配置 companion 時不影響工作。
+
+明確 /update-check、/update、channel、/upstream-check 需求走獨立維護工具（來源倉庫的 tools/skill-ota/README.md），不進正式 Plugin runtime。/update 僅驗證下載 frozen package，不會安裝；安裝／註冊／復原一律走既有 Rust release/receipt 契約。/rollback 必須使用原生 receipt，未知交付先 reconcile；/doctor 分開報告 metadata、native selector、workspace 驗證。不可將維護工具當成 runtime fallback，或掃描其他 repo／任務資料。

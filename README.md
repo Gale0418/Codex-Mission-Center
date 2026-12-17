@@ -306,3 +306,7 @@ The release checklist also covers bootstrap, doctor, publish dry-run, publish ve
 Mission Center is independently written and maintained. It is inspired by the workflow concepts of Linear and Superpowers, but it does not include their app integrations, trademarks, code, documentation, icons, or branding.
 
 Released under the [MIT License](LICENSE).
+
+## Optional external Skill OTA maintenance
+
+See [source-only OTA companion](tools/skill-ota/README.md). The installed Rust plugin stays offline; no changes to the frozen package contract or native release/rollback pipeline.

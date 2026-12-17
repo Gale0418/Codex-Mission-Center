@@ -1,0 +1,30 @@
+name: Mission Center external OTA companion validation
+on:
+  push:
+    paths:
+      - 'tools/skill-ota/**'
+      - 'skills/mission-center/SKILL.md'
+      - '.codex-plugin/**'
+      - '.github/workflows/skill-ota.yml'
+  pull_request:
+    paths:
+      - 'tools/skill-ota/**'
+      - 'skills/mission-center/SKILL.md'
+      - '.codex-plugin/**'
+      - '.github/workflows/skill-ota.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python tools/skill-ota/scripts/skill_update.py self-test
+      - run: python tools/skill-ota/scripts/skill_update.py --native-root . doctor

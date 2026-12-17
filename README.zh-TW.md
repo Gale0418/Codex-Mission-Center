@@ -284,3 +284,7 @@ Release checklist 另涵蓋 bootstrap、doctor、publish dry-run、publish verif
 本專案獨立撰寫與維護，靈感來自 Linear 與 Superpowers 的工作流概念，但不包含其應用程式整合、商標、程式碼、文件、圖示或品牌。
 
 本專案依 [MIT License](LICENSE) 發布。
+
+## 選用技能版本維護
+
+[獨立 source-only OTA companion](tools/skill-ota/README.md) 提供明確授權的版本檢查、驗證下載、通道與 metadata Doctor。正式 Rust Plugin 維持離線，安裝與回滾沿用原生 receipt 契約。
