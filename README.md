@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Gale0418/Codex-Mission-Center/actions/workflows/ci.yml/badge.svg)](https://github.com/Gale0418/Codex-Mission-Center/actions/workflows/ci.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-0.5.2-F59E0B.svg)](.codex-plugin/plugin.json)
+[![Version](https://img.shields.io/badge/version-0.5.3-F59E0B.svg)](.codex-plugin/plugin.json)
 [![Rust](https://img.shields.io/badge/rust-1.98.1-DEA584.svg)](rust/rust-toolchain.toml)
 
 **Turn an unclear goal into a local, reviewable, evidence-backed task workspace for Codex.**
@@ -60,7 +60,7 @@ flowchart LR
 
 Mission Center is deliberately narrow:
 
-> **Rust-only stable (0.5.2):** the formal Plugin front door is the
+> **Rust-only stable (0.5.3):** the formal Plugin front door is the
 > versioned `mission-center` Rust CLI and its four-platform frozen package.
 > The Python scripts shown below are compatibility/oracle tooling for
 > differential tests and migration diagnostics; they are not included in the
@@ -148,7 +148,7 @@ use a verified Rust package for formal installation.
 The Rust stable release can register an already verified marketplace tree without a
 Codex CLI or external browser: `mission-center install register apply
 --plugin-root <absolute-marketplace>/plugins/mission-center
---marketplace-root <absolute-marketplace> --operation-id <id> --version 0.5.2`.
+--marketplace-root <absolute-marketplace> --operation-id <id> --version 0.5.3`.
 The resulting receipt supports exact replay, `register rollback`, and
 `register reconcile`.
 

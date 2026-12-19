@@ -2,7 +2,7 @@
   "schema": 1,
   "repository": "Gale0418/Codex-Mission-Center",
   "skill": "mission-center",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "mode": "native",
   "auto_check": true,
   "private": false,

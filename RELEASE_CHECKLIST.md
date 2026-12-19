@@ -10,7 +10,7 @@
 - [x] The release does not merge tasks across repositories.
 - [x] `MissionCenter/tasks.md` remains the only task lifecycle source for its repository.
 - [x] `cargo fmt --check`, Clippy `-D warnings`, and workspace tests pass with Rust 1.98.1 using `--locked --offline` where supported.
-- [x] All four release artifacts match their SHA-256 manifests and the stable `0.5.2` plugin/release contracts.
+- [x] All four release artifacts match their SHA-256 manifests and the stable `0.5.3` plugin/release contracts.
 - [x] The frozen package contains no Python runtime, fallback, compatibility scripts, or preview metadata.
 - [x] Rust native registration, install, publish, reconcile, and receipt-bound rollback pass in an isolated directory.
 - [x] `docs/SBOM.spdx.json`, `NOTICE.md`, vendored license files, release notes, and rollback guidance are present.

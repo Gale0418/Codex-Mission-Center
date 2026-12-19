@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/Gale0418/Codex-Mission-Center/actions/workflows/ci.yml/badge.svg)](https://github.com/Gale0418/Codex-Mission-Center/actions/workflows/ci.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![版本](https://img.shields.io/badge/version-0.5.2-F59E0B.svg)](.codex-plugin/plugin.json)
+[![版本](https://img.shields.io/badge/version-0.5.3-F59E0B.svg)](.codex-plugin/plugin.json)
 [![Rust](https://img.shields.io/badge/rust-1.98.1-DEA584.svg)](rust/rust-toolchain.toml)
 
 **把模糊目標變成 Codex 可持續接手、可審查、以證據收尾的本地任務工作區。**
@@ -50,7 +50,7 @@ flowchart LR
 
 Mission Center 故意保持狹窄：
 
-> **Rust-only stable（0.5.2）：**正式 Plugin 入口是有版本契約的
+> **Rust-only stable（0.5.3）：**正式 Plugin 入口是有版本契約的
 > `mission-center` Rust CLI 與四平台 frozen package。下方保留的 Python
 > scripts 只供 differential test／migration diagnostics 使用，不會放入
 > stable Plugin，也不會作為 runtime fallback。
@@ -130,7 +130,7 @@ bash ./scripts/install-unix.sh --with-personal-skill
 `MISSION_CENTER_PYTHON_COMPAT=1` 時才會註冊 Plugin；正式安裝請使用已驗證
 的 Rust package。
 
-Rust stable 也能在不呼叫 Codex CLI、不開外部瀏覽器的情況下，註冊已驗證的 marketplace tree：`mission-center install register apply --plugin-root <絕對 marketplace>/plugins/mission-center --marketplace-root <絕對 marketplace> --operation-id <id> --version 0.5.2`。產生的 receipt 支援相同內容 replay、`register rollback` 與 `register reconcile`。
+Rust stable 也能在不呼叫 Codex CLI、不開外部瀏覽器的情況下，註冊已驗證的 marketplace tree：`mission-center install register apply --plugin-root <絕對 marketplace>/plugins/mission-center --marketplace-root <絕對 marketplace> --operation-id <id> --version 0.5.3`。產生的 receipt 支援相同內容 replay、`register rollback` 與 `register reconcile`。
 
 只預覽或驗證衍生目標、不寫檔：
 
@@ -182,7 +182,7 @@ MissionCenter/
 
 > **路徑提醒：** 本節命令均以 source checkout 為例。plugin-only 安裝請直接由 Codex 使用 Mission Center；只有需要穩定的 `$CODEX_HOME/skills/mission-center/` 手動腳本路徑時，才選用獨立個人 Skill。請以 `--workspace <target-repo>` 指定要觀察或分析的 repository。`requirements-runtime.txt` 位於 source checkout 根目錄；啟用 WebSocket Runtime 前，請從該 checkout（或等價的絕對路徑）安裝它。
 
-以下 Python 命令在 0.5.2 stable 仍僅作相容／oracle 工具；正式 Hook 與 Plugin 寫入路徑使用 Rust CLI。
+以下 Python 命令在 0.5.3 stable 仍僅作相容／oracle 工具；正式 Hook 與 Plugin 寫入路徑使用 Rust CLI。
 
 ### HUD 與 Runtime
 

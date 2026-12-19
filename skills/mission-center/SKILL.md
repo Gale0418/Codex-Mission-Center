@@ -2,7 +2,7 @@
 name: mission-center
 description: Use when a high-impact or multi-step goal needs clarification, research, planning, approval, or MissionCenter recovery. Skip single-step, generic plan/continue, and explanation/quotation only.
 metadata:
-  version: 0.5.2
+  version: 0.5.3
 ---
 
 # Mission Center｜意圖／風險路由
