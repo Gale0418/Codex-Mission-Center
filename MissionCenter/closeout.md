@@ -1,14 +1,14 @@
 # Closeout
 
 - Schema: 1.0
-- Cycle: mc-079-complete-v2
-- Closed at: 2026-11-04T04:00:30+08:00
+- Cycle: mc-080-ota-review
+- Closed at: 2026-12-19T06:50:34Z
 - Fingerprint format: mission-center-closeout-v2
-- Source fingerprint: 0c78c2cb121a3da47952c8350670b56e9552628098eaedcd029c0d7f8877a8e6
-- Tasks: 79
-- 摘要: 完成任務記錄與安裝回復修復，主線已同步。
-- 已完成: MC-079
-- 未完成: none
-- 風險: 本機部分歷史證據需要另外對帳。
-- 冒煙測試: Rust 242 項、CodeRabbit、VTuberTailor 與四平台 CI 通過。
-- 回顧: 保留歷史結案；以內容指紋核對目前結案。
+- Source fingerprint: 6091f2fa2a74c7836f4bc8db1fe5db69ebe2b4a534f0a86ccdc5ae22362fae60
+- Tasks: 80
+- 摘要: 精簡入口並保留離線原生安裝界線。
+- 已完成: 更新工具回歸、入口契約與範圍審查
+- 未完成: MC-080 待 GitHub 必要檢查與合併。
+- 風險: 本次未發布新的原生套件。
+- 冒煙測試: Python 兩種環境各 526 項，分別略過 42 與 39 項。OTA 自測 8 項。CodeRabbit 本倉 35 檔，未回報問題。
+- 回顧: 更新任務後須同步進度和結案指紋，並在乾淨副本驗證對帳。
