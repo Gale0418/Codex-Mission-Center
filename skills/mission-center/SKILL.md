@@ -42,21 +42,16 @@ Project Map 與 RuntimeState 分離；task transition 每次只前進一格、�
 
 source checkout 的 **Maintainer-only** pre-commit 是 check-only；可安裝於維護 repo 檢查契約，但 `git commit` 不執行 sync 或 normalize，也不是 target workspace 一般命令。任務資料變更可提示維護者提交前手動 sync／normalize；不得背景監控。
 
-## 參考路由
+## 其他參考
 
-- [活動格式](references/activity-log-format.md)｜[協作](references/agent-orchestration.md)｜[收尾](references/closeout-format.md)｜[CodeRabbit](references/coderabbit-review-gate.md)
 - [Pulse/Handoff](references/execution-pulse-handoff.md)｜[Evidence](references/evidence-envelope.md)｜[Completion Passport](references/completion-passport.md)
-- [情境召回／Preflight](references/contextual-recall-preflight.md)｜[承諾閉環](references/commitment-closure.md)｜[外部操作對帳](references/external-operation-reconciliation.md)
+- [承諾閉環](references/commitment-closure.md)｜[外部操作對帳](references/external-operation-reconciliation.md)
 - [Steelman Evolution](references/steelman-evolution.md)｜[Research Portfolio／Saturation](references/research-portfolio.md)
-- [Shift-Loss Eval／Self-Metrics](references/shift-loss-eval.md)｜[完成評論](references/completion-critic-council.md)
-- [動態專家](references/dynamic-expert-council.md)｜[執行閘門](references/execution-gates.md)｜[實驗設計](references/experiment-design.md)
-- [創意智囊](references/intake-council.md)｜[訪談](references/intake-protocol.md)｜[Linear 規劃](references/linear-parity.md)｜[記憶維護](references/memory-maintenance.md)
-- [規格化](references/normalization-rules.md)｜[最佳化](references/optimization-protocol.md)｜[最佳化路由](references/optimization-routing.md)｜[平台支援](references/platform-support.md)
-- [專案生命週期](references/project-lifecycle.md)｜[研究](references/research-protocol.md)｜[Runtime 協定](references/runtime-agent-protocol.md)｜[Runtime 相容性矩陣](references/runtime-compatibility-matrix.md)
-- [煙霧測試目錄](references/smoke-test-catalog.md)｜[煙霧測試模式](references/smoke-test-patterns.md)｜[快照格式](references/snapshot-format.md)｜[任務種子](references/task-seeding.md)｜[任務工作區](references/task-workspace.md)｜[視覺 HUD](references/visual-hub.md)
+- [Shift-Loss Eval／Self-Metrics](references/shift-loss-eval.md)
+- [實驗設計](references/experiment-design.md)
+- [最佳化路由](references/optimization-routing.md)｜[平台支援](references/platform-support.md)
+- [專案生命週期](references/project-lifecycle.md)｜[Runtime 相容性矩陣](references/runtime-compatibility-matrix.md)
 
-## 選用版本維護（預設離線）
+## 版本維護
 
-正常任務、Hook 與正式 Rust Plugin 維持離線；不得在使用 Skill 時自行下載或執行外部工具。只有使用者明確啟用 GALE_MISSION_CENTER_OTA=1、指定已審查的 source-only OTA companion 與實際已安裝 native plugin root，且允許網路時，才可每 session 呼叫一次其 check --automatic；只提醒 UPDATE_AVAILABLE，其餘靜默。未配置 companion 時不影響工作。
-
-明確 /update-check、/update、channel、/upstream-check 需求走獨立維護工具（來源倉庫的 tools/skill-ota/README.md），不進正式 Plugin runtime。/update 僅驗證下載 frozen package，不會安裝；安裝／註冊／復原一律走既有 Rust release/receipt 契約。/rollback 必須使用原生 receipt，未知交付先 reconcile；/doctor 分開報告 metadata、native selector、workspace 驗證。不可將維護工具當成 runtime fallback，或掃描其他 repo／任務資料。
+正常任務與 Hook 離線。僅明確要求 /update-check、/update、channel、/upstream-check 或啟用 GALE_MISSION_CENTER_OTA=1 時，依來源倉庫 tools/skill-ota/README.md 操作。未配置不阻塞任務。/update 只下載驗證，安裝與 /rollback 走原生 receipt。/doctor 分開報告中繼資料、原生選擇器與工作區。

@@ -309,4 +309,4 @@ Released under the [MIT License](LICENSE).
 
 ## Optional external Skill OTA maintenance
 
-See [source-only OTA companion](tools/skill-ota/README.md). The installed Rust plugin stays offline; no changes to the frozen package contract or native release/rollback pipeline.
+Use the [optional update tool](tools/skill-ota/README.md) to verify a download. The Rust plugin stays offline and uses its native installer and rollback receipts.

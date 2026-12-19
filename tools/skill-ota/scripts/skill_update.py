@@ -232,6 +232,11 @@ def inventory(root,ignore_marker=False):
             if not path.is_file():
                 raise ValueError("non-regular managed file")
             safe_name(rel)
+            # Ignore only interpreter caches for an existing source file.
+            if path.parent.name=="__pycache__":
+                cache=re.fullmatch(r"(.+)\.[a-zA-Z0-9_-]+-\d+(?:\.opt-\w+)?\.pyc",name)
+                if cache and (path.parent.parent/(cache[1]+".py")).is_file():
+                    continue
             result[rel]=hash_file(path)
     return result
 
@@ -242,6 +247,9 @@ def verify_install(root,c):
         raise ValueError("unrelated managed installation")
     if marker.get("files")!=inventory(root,ignore_marker=True):
         raise ValueError("local changes or unmanaged files: refusing to overwrite")
+    installed=config(root/"skill-update.json")
+    if any(installed[k]!=marker[k] for k in ("repository","skill","version")) or installed["mode"]!="managed":
+        raise ValueError("managed marker does not match installed manifest")
     return marker
 
 
@@ -356,18 +364,29 @@ def swap_tree(dest,stage,backup):
         raise
 
 
-def apply_managed(c,source,dest,yes):
+def current_release(installed,latest,allow_current):
+    if installed is None:
+        return None
+    if version_key(latest)<version_key(installed) or (latest==installed and not allow_current):
+        return {"status":"CURRENT","latest":latest,"installed":installed}
+    return None
+
+
+def apply_managed(c,source,dest,yes,allow_current=False):
     if c["mode"]!="managed" or not yes:
         raise ValueError("only isolated managed copies may be applied, with --yes")
     dest=safe_destination(dest,c)
     dest.parent.mkdir(parents=True,exist_ok=True)
     parent=backup_parent(dest)
     with transaction_lock(parent):
-        if dest.exists():
-            verify_install(dest,c)
+        # Recheck under the transaction lock in case another update won the race.
+        installed=verify_install(dest,c)["version"] if dest.exists() else None
         new=config(source/"skill-update.json")
         if (new["repository"],new["skill"],new["mode"])!=(c["repository"],c["skill"],"managed"):
             raise ValueError("unrelated staging tree")
+        current=current_release(installed,new["version"],allow_current)
+        if current:
+            return current
         with tempfile.TemporaryDirectory(dir=dest.parent,prefix=".ota-stage-") as temp:
             stage=Path(temp)/"payload"
             shutil.copytree(source,stage)
@@ -402,10 +421,15 @@ def update(c,args):
     r=latest(c,channel,args.authenticated)
     if not r:
         raise ValueError("no compatible verified release asset")
-    if version_key(r["version"])<=version_key(c["version"]) and not args.allow_current:
-        return {"status":"CURRENT","latest":r["version"],"installed":c["version"]}
-    if args.apply and (c["mode"]!="managed" or args.dest is None):
-        raise ValueError("--apply requires a managed skill and explicit --dest")
+    installed=c["version"]
+    if args.apply:
+        if c["mode"]!="managed" or args.dest is None:
+            raise ValueError("--apply requires a managed skill and explicit --dest")
+        dest=safe_destination(args.dest,c)
+        installed=verify_install(dest,c)["version"] if dest.exists() else None
+    current=current_release(installed,r["version"],args.allow_current)
+    if current:
+        return current
     base=cache_root(c)/"staged"
     base.mkdir(parents=True,exist_ok=True)
     folder=Path(tempfile.mkdtemp(dir=base,prefix=r["version"]+"-"))
@@ -416,7 +440,7 @@ def update(c,args):
         stage=folder/"payload"
         verify_zip(asset,c,r,stage)
         if args.apply:
-            return apply_managed(c,stage,args.dest,args.yes)
+            return apply_managed(c,stage,dest,args.yes,args.allow_current)
         return {"status":"VERIFIED_STAGED","version":r["version"],"directory":str(stage),"archive":str(asset),"mode":c["mode"],"next":"Follow local maintenance instructions in a later session; no active installation changed."}
     except BaseException:
         shutil.rmtree(folder,ignore_errors=True)
@@ -551,6 +575,45 @@ def self_test():
                 with self.assertRaises(ValueError):
                     apply_managed(self.c,p/"two",dest,True)
                 self.assertTrue((dest/"user.txt").is_file())
+        def test_target_version_and_race(self):
+            from unittest.mock import patch
+            with tempfile.TemporaryDirectory() as td:
+                p=Path(td)
+                dest=p/".codex"/"skills"/"test"
+                self.payload(p/"new","3.0.0")
+                self.payload(p/"mid","2.0.0")
+                args=argparse.Namespace(yes=True,apply=True,dest=dest,channel="stable",
+                                        authenticated=False,allow_current=False)
+                apply_managed(self.c,p/"new",dest,True)
+                with patch(__name__+".latest",return_value={"version":"2.0.0"}):
+                    self.assertEqual(update(self.c,args)["installed"],"3.0.0")
+                self.assertEqual(apply_managed(self.c,p/"mid",dest,True,True)["status"],"CURRENT")
+                self.assertEqual(verify_install(dest,self.c)["version"],"3.0.0")
+                with patch(__name__+".latest",return_value={"version":"4.0.0"}), \
+                     patch(__name__+".cache_root",return_value=p), \
+                     patch(__name__+".download",side_effect=RuntimeError("download reached")):
+                    with self.assertRaisesRegex(RuntimeError,"download reached"):
+                        update(dict(self.c,version="4.0.0"),args)
+
+        def test_python_cache_and_unknown_files(self):
+            import py_compile
+            with tempfile.TemporaryDirectory() as td:
+                p=Path(td)
+                dest=p/".codex"/"skills"/"test"
+                self.payload(p/"one","1.0.0")
+                self.payload(p/"two","2.0.0")
+                apply_managed(self.c,p/"one",dest,True)
+                cache=Path(py_compile.compile(str(dest/"scripts"/"skill_update.py"),doraise=True))
+                apply_managed(self.c,p/"two",dest,True)
+                rollback(self.c,dest,True)
+                verify_install(dest,self.c)
+                for name in ("notes.txt","unknown.cpython-311.pyc"):
+                    extra=cache.with_name(name)
+                    extra.write_bytes(b"keep")
+                    with self.assertRaises(ValueError):
+                        verify_install(dest,self.c)
+                    extra.unlink()
+
         def test_unmanaged_refusal(self):
             with tempfile.TemporaryDirectory() as td:
                 p=Path(td)
@@ -613,7 +676,7 @@ def main():
             s.add_argument("--yes",action="store_true")
             s.add_argument("--apply",action="store_true")
             s.add_argument("--dest",type=Path)
-            s.add_argument("--allow-current",action="store_true",help="allow staging or first installation of current version")
+            s.add_argument("--allow-current",action="store_true",help="allow staging or reinstalling the same version, never downgrade")
     s=subs.add_parser("channel")
     s.add_argument("channel",choices=("stable","beta","dev"))
     s=subs.add_parser("rollback")
