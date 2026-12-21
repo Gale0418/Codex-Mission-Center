@@ -18,7 +18,7 @@ Create or update the local workspace, assign stable IDs and dependencies, and se
 
 ## Gate 5: Execute
 
-Implement one bounded slice. Keep changes small, update task state when facts change, and expose blockers rather than hiding them.
+Implement one bounded slice. Keep changes small, update task state when facts change, and expose blockers rather than hiding them. If the user has requested [Product Excellence](product-excellence.md), run its implementation-side polish passes inside the approved slice/milestone before final local verification and applicable CodeRabbit/Council review. [Full Capability](full-capability.md) is an optional execution overlay, not a lifecycle or authorization change. Do not send writable polish instructions to read-only critics.
 
 ## Gate 6: Review
 
