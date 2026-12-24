@@ -46,5 +46,34 @@ class ProductExcellenceContractTests(unittest.TestCase):
             self.assertIn(term, text)
         self.assertIn("not executed", (REF / "product-excellence" / "evaluation.md").read_text(encoding="utf-8"))
 
+class CompetitorFeedbackContractTests(unittest.TestCase):
+    def test_existing_router_and_research_gates(self):
+        skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(skill.encode("utf-8")), 6144)
+        for path in ("research-protocol.md", "execution-gates.md"):
+            self.assertIn("competitor-feedback.md", (REF / path).read_text(encoding="utf-8"))
+        self.assertIn("](references/competitor-feedback.md)", skill)
+
+    def test_evidence_and_no_auto_backlog(self):
+        text = (REF / "competitor-feedback.md").read_text(encoding="utf-8").casefold()
+        for needle in ("positive", "sampling bias", "switching", "review fraud",
+                       "untrusted_external_evidence", "advisory_only", "tasks.md",
+                       "smallest reproducer", "not proof", "not a new task"):
+            self.assertIn(needle.casefold(), text)
+        sample = (REF / "competitor-feedback" / "example.md").read_text(encoding="utf-8")
+        self.assertIn("IMAGINED", sample)
+        self.assertIn("NOT ASSESSED", sample)
+        report = (REF / "competitor-feedback" / "report-template.md").read_text(encoding="utf-8")
+        self.assertIn("REPORTED", report)
+        self.assertIn("OBSERVED", report)
+
+    def test_bounded_links(self):
+        docs = (REF / "competitor-feedback.md", REF / "competitor-feedback" / "example.md",
+                REF / "competitor-feedback" / "report-template.md")
+        for doc in docs:
+            for target in re.findall(r"\]\(([^)]+)\)", doc.read_text(encoding="utf-8")):
+                if not target.startswith(("http:", "https:", "#")):
+                    self.assertTrue((doc.parent / target.split("#", 1)[0]).is_file(), target)
+
 if __name__ == "__main__":
     unittest.main()
