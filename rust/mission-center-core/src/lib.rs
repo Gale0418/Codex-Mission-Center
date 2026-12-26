@@ -132,37 +132,41 @@ impl CoreError {
 
 /// 分割單一 Markdown row；只解逸出 `|` 與 `\`，與既有 Python 契約一致。
 pub fn split_cells(line: &str) -> Result<Vec<String>, CoreError> {
-    let mut text = line.trim();
-    if let Some(rest) = text.strip_prefix('|') {
-        text = rest;
-    }
-    if text.ends_with('|') && !text.ends_with("\\|") {
-        text = &text[..text.len() - 1];
+    let line = line.trim();
+    let text = line.strip_prefix('|').unwrap_or(line);
+    if !text.contains('\\') {
+        return Ok(text
+            .strip_suffix('|')
+            .unwrap_or(text)
+            .split('|')
+            .map(|cell| cell.trim().to_owned())
+            .collect());
     }
     let mut cells = Vec::new();
     let mut current = String::new();
-    let mut escaped = false;
-    for ch in text.chars() {
-        if escaped {
-            if ch != '|' && ch != '\\' {
-                current.push('\\');
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                let escaped = chars.next().ok_or_else(|| CoreError::MalformedRow {
+                    row: 0,
+                    reason: "incomplete escape".to_owned(),
+                })?;
+                if !matches!(escaped, '|' | '\\') {
+                    current.push('\\');
+                }
+                current.push(escaped);
             }
-            current.push(ch);
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if ch == '|' {
-            cells.push(current.trim().to_owned());
-            current.clear();
-        } else {
-            current.push(ch);
+            '|' => {
+                cells.push(current.trim().to_owned());
+                // 只讓未被跳脫的最後一條直線結束表格，反斜線必須成對解讀。
+                if chars.peek().is_none() {
+                    return Ok(cells);
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
         }
-    }
-    if escaped {
-        return Err(CoreError::MalformedRow {
-            row: 0,
-            reason: "incomplete escape".to_owned(),
-        });
     }
     cells.push(current.trim().to_owned());
     Ok(cells)
@@ -195,22 +199,6 @@ fn canonical_header(header: &str) -> &str {
         "估時" => "Estimate",
         "標籤" => "Tags",
         "備註" => "Notes",
-        "ID" => "ID",
-        "Title" => "Title",
-        "Type" => "Type",
-        "Kind" => "Kind",
-        "Parent" => "Parent",
-        "Priority" => "Priority",
-        "Status" => "Status",
-        "Owner" => "Owner",
-        "Assignee" => "Assignee",
-        "Depends on" => "Depends on",
-        "Dependencies" => "Dependencies",
-        "Next action" => "Next action",
-        "Verification" => "Verification",
-        "Estimate" => "Estimate",
-        "Tags" => "Tags",
-        "Notes" => "Notes",
         other => other,
     }
 }
@@ -233,19 +221,11 @@ fn list(value: &str) -> Vec<String> {
 pub fn parse_tasks_markdown(text: &str) -> Result<Vec<Task>, CoreError> {
     let lines: Vec<&str> = text.lines().collect();
     let tables = locate_task_table_rows(&lines)?;
-    let mut tasks = Vec::new();
+    let count = tables.iter().map(|table| table.row_lines.len()).sum();
+    let mut tasks = Vec::with_capacity(count);
+    let mut seen_ids = HashSet::with_capacity(count);
     for table in tables {
-        let rows = table
-            .row_lines
-            .iter()
-            .map(|&line| lines[line])
-            .collect::<Vec<_>>();
-        for task in parse_task_rows(&rows, &table.headers)? {
-            if tasks.iter().any(|existing: &Task| existing.id == task.id) {
-                return Err(CoreError::DuplicateTaskId(task.id));
-            }
-            tasks.push(task);
-        }
+        parse_task_rows(&lines, &table, &mut seen_ids, &mut tasks)?;
     }
     Ok(tasks)
 }
@@ -317,7 +297,8 @@ pub fn locate_task_table_rows(lines: &[&str]) -> Result<Vec<TaskTableRows>, Core
                     offset += 2;
                 } else {
                     let active = active.ok_or(CoreError::InvalidHeader)?;
-                    if offset + 1 < block.len() {
+                    // 附錄表格的分隔列至少需要三條橫線，普通任務列不必重複拆欄。
+                    if offset + 1 < block.len() && block[offset + 1].1.contains("---") {
                         let header_cells = split_cells(block[offset].1)?;
                         let separator_cells = split_cells(block[offset + 1].1)?;
                         let is_foreign_header = !header_cells.is_empty()
@@ -360,7 +341,9 @@ fn task_headers_at(
     block: &[(usize, &str)],
     offset: usize,
 ) -> Result<Option<Vec<String>>, CoreError> {
-    if offset + 1 >= block.len() {
+    if offset + 1 >= block.len()
+        || !(block[offset].1.contains("ID") || block[offset].1.contains("識別碼"))
+    {
         return Ok(None);
     }
     let headers_raw = split_cells(block[offset].1)?;
@@ -421,11 +404,16 @@ fn is_task_continuation(line: Option<&str>, headers: &[String]) -> Result<bool, 
         && TaskStatus::parse(&cells[status_index]).is_ok())
 }
 
-fn parse_task_rows(lines: &[&str], headers: &[String]) -> Result<Vec<Task>, CoreError> {
-    let mut tasks = Vec::new();
-    let mut seen_ids = HashSet::new();
-    for (row_index, line) in lines.iter().enumerate() {
-        let cells = split_cells(line).map_err(|e| match e {
+fn parse_task_rows(
+    lines: &[&str],
+    table: &TaskTableRows,
+    seen_ids: &mut HashSet<String>,
+    tasks: &mut Vec<Task>,
+) -> Result<(), CoreError> {
+    let headers = &table.headers;
+    for (row_index, &line_index) in table.row_lines.iter().enumerate() {
+        let line = lines[line_index];
+        let mut cells = split_cells(line).map_err(|e| match e {
             CoreError::MalformedRow { reason, .. } => CoreError::MalformedRow {
                 row: row_index + 1,
                 reason,
@@ -442,14 +430,7 @@ fn parse_task_rows(lines: &[&str], headers: &[String]) -> Result<Vec<Task>, Core
         if cells.iter().all(String::is_empty) {
             continue;
         }
-        let value = |name: &str| {
-            headers
-                .iter()
-                .position(|h| *h == name)
-                .map(|i| cells[i].clone())
-                .unwrap_or_default()
-        };
-        let id = value("ID");
+        let id = std::mem::take(&mut cells[table.id_index]);
         if id.is_empty() {
             return Err(CoreError::MissingField {
                 row: row_index + 1,
@@ -459,29 +440,30 @@ fn parse_task_rows(lines: &[&str], headers: &[String]) -> Result<Vec<Task>, Core
         if !seen_ids.insert(id.clone()) {
             return Err(CoreError::DuplicateTaskId(id));
         }
-        let status = TaskStatus::parse(&value("Status"))?;
+        let status = TaskStatus::parse(&cells[table.status_index])?;
+        let mut value = |name: &str| {
+            headers
+                .iter()
+                .position(|h| h == name)
+                .map(|i| std::mem::take(&mut cells[i]))
+                .unwrap_or_default()
+        };
+        let preferred = |primary: String, fallback: String| {
+            if primary.is_empty() {
+                fallback
+            } else {
+                primary
+            }
+        };
         tasks.push(Task {
             id,
             title: value("Title"),
-            kind: {
-                let v = value("Type");
-                if v.is_empty() { value("Kind") } else { v }
-            },
+            kind: preferred(value("Type"), value("Kind")),
             parent: value("Parent"),
             priority: value("Priority"),
             status,
-            assignee: {
-                let v = value("Owner");
-                if v.is_empty() { value("Assignee") } else { v }
-            },
-            dependencies: {
-                let v = value("Depends on");
-                if v.is_empty() {
-                    list(&value("Dependencies"))
-                } else {
-                    list(&v)
-                }
-            },
+            assignee: preferred(value("Owner"), value("Assignee")),
+            dependencies: list(&preferred(value("Depends on"), value("Dependencies"))),
             next_action: value("Next action"),
             verification: value("Verification"),
             estimate: value("Estimate"),
@@ -489,7 +471,7 @@ fn parse_task_rows(lines: &[&str], headers: &[String]) -> Result<Vec<Task>, Core
             notes: value("Notes"),
         });
     }
-    Ok(tasks)
+    Ok(())
 }
 pub fn parse_tasks(text: &str) -> Result<Vec<Task>, CoreError> {
     parse_tasks_markdown(text)

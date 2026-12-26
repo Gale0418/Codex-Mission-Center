@@ -45,36 +45,37 @@ fn snapshot(tasks: &[Task], source: &str) -> Value {
         .filter(|task| task.status == TaskStatus::Done)
         .count();
     let parents: HashSet<&str> = tasks.iter().map(|task| task.parent.as_str()).collect();
-    let leaves: Vec<_> = tasks
+    let leaves = tasks
         .iter()
-        .filter(|task| !parents.contains(task.id.as_str()))
-        .collect();
+        .filter(|task| !parents.contains(task.id.as_str()));
+    let leaf_count = leaves.clone().count();
     let leaf_done = leaves
-        .iter()
         .filter(|task| task.status == TaskStatus::Done)
         .count();
-    let mut selected: HashSet<&str> = tasks
-        .iter()
-        .filter(|task| task.status != TaskStatus::Done)
-        .take(10)
-        .map(|task| task.id.as_str())
-        .collect();
-    selected.extend(
-        tasks
-            .iter()
-            .rev()
-            .filter(|task| task.status == TaskStatus::Done)
-            .take(5)
-            .map(|task| task.id.as_str()),
-    );
-    let omitted_long_id = tasks
-        .iter()
-        .filter(|task| selected.contains(task.id.as_str()))
-        .filter(|task| !task_id_is_publishable(task))
-        .count();
+
+    // 未完成任務至多十張。其餘名額保留給最近完成的任務，仍依原表順序顯示。
+    let mut open_slots = 10.min(tasks.len() - done);
+    let mut skip_done = done.saturating_sub(15 - open_slots);
+    let mut omitted_long_id = 0;
     let helpers: Vec<_> = tasks
         .iter()
-        .filter(|task| selected.contains(task.id.as_str()) && task_id_is_publishable(task))
+        .filter(|task| {
+            if task.status == TaskStatus::Done {
+                if skip_done > 0 {
+                    skip_done -= 1;
+                    return false;
+                }
+            } else if open_slots > 0 {
+                open_slots -= 1;
+            } else {
+                return false;
+            }
+            if !task_id_is_publishable(task) {
+                omitted_long_id += 1;
+                return false;
+            }
+            true
+        })
         .map(|task| {
             let status = task.status.as_str();
             let zone = if matches!(task.status, TaskStatus::Backlog | TaskStatus::Ready) {
@@ -99,11 +100,11 @@ fn snapshot(tasks: &[Task], source: &str) -> Value {
             "dependencyCounts":{"visible":dependencies.len(),"total":task.dependencies.len(),"omitted":omitted_dependencies}})
         })
         .collect();
-    let blocked: Vec<_> = tasks
+    let blocked = tasks
         .iter()
-        .filter(|task| task.status == TaskStatus::Blocked)
-        .collect();
-    let status = if !blocked.is_empty() {
+        .filter(|task| task.status == TaskStatus::Blocked);
+    let blocked_count = blocked.clone().count();
+    let status = if blocked_count > 0 {
         "Blocked"
     } else if !tasks.is_empty() && done == tasks.len() {
         "Done"
@@ -119,13 +120,13 @@ fn snapshot(tasks: &[Task], source: &str) -> Value {
     };
     json!({
         "status":status,
-        "goal":format!("任務列完成 {done}/{}（含父項）；末端任務完成 {leaf_done}/{}",tasks.len(),leaves.len()),
+        "goal":format!("任務列完成 {done}/{}（含父項）；末端任務完成 {leaf_done}/{}",tasks.len(),leaf_count),
         "progress":if tasks.is_empty() { 0 } else { (done * 100 + tasks.len() / 2) / tasks.len() },
         "active":tasks.iter().filter(|task| task.status == TaskStatus::InProgress).take(15).map(|task| clip_utf8(&task.title, HUD_TITLE_MAX_BYTES)).collect::<Vec<_>>(),
-        "blocked":blocked.iter().filter(|task| task_id_is_publishable(task)).take(15).map(|task| clip_utf8(&format!("{} {}",task.id,task.title), HUD_TASK_MAX_BYTES)).collect::<Vec<_>>(),
-        "blockedCount":blocked.len(),
+        "blocked":blocked.filter(|task| task_id_is_publishable(task)).take(15).map(|task| clip_utf8(&format!("{} {}",task.id,task.title), HUD_TASK_MAX_BYTES)).collect::<Vec<_>>(),
+        "blockedCount":blocked_count,
         "taskCounts":{"visible":helpers.len(),"total":tasks.len(),"hidden":tasks.len()-helpers.len(),"omittedLongId":omitted_long_id},
-        "leafCounts":{"done":leaf_done,"total":leaves.len()},
+        "leafCounts":{"done":leaf_done,"total":leaf_count},
         "agents":helpers,"freshness":"VALID","observedAtMs":now_millis(),
         "source":{"path":"MissionCenter/tasks.md","sha256":sha256_digest(source.as_bytes())}
     })
@@ -195,6 +196,55 @@ mod tests {
         assert_eq!(state["progress"], 33);
         assert_eq!(state["agents"][0]["id"], "E1");
         assert_eq!(state["source"]["sha256"], sha256_digest(source.as_bytes()));
+    }
+
+    #[test]
+    fn visible_helpers_follow_the_canonical_order_and_fill_unused_slots() {
+        for open in 0..=13 {
+            for closed in 0..=18 {
+                let mut rows = Vec::new();
+                for i in 0..open.max(closed) {
+                    if i < closed {
+                        rows.push((format!("D{i}"), "Done"));
+                    }
+                    if i < open {
+                        rows.push((format!("T{i}"), "Ready"));
+                    }
+                }
+                let mut text = "| ID | Title | Status |\n| --- | --- | --- |\n".to_owned();
+                for (id, status) in &rows {
+                    text.push_str(&format!("| {id} | 工作 | {status} |\n"));
+                }
+                let tasks = parse_tasks(&text).unwrap();
+                let state = snapshot(&tasks, &text);
+                let wanted: HashSet<_> = rows
+                    .iter()
+                    .filter(|t| t.1 != "Done")
+                    .take(10)
+                    .chain(
+                        rows.iter()
+                            .rev()
+                            .filter(|t| t.1 == "Done")
+                            .take(15 - open.min(10)),
+                    )
+                    .map(|t| &t.0)
+                    .collect();
+                let ids: Vec<_> = rows
+                    .iter()
+                    .filter(|t| wanted.contains(&t.0))
+                    .map(|t| t.0.as_str())
+                    .collect();
+                let shown: Vec<_> = state["agents"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|agent| agent["id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(shown, ids, "open {open}, closed {closed}");
+                assert_eq!(state["taskCounts"]["hidden"], rows.len() - ids.len());
+                assert_eq!(state["taskCounts"]["visible"], ids.len());
+            }
+        }
     }
 
     #[test]

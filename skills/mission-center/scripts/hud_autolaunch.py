@@ -189,17 +189,11 @@ def _sanitize_metadata(value: object) -> dict[str, Any] | None:
     return {key: value[key] for key in METADATA_FIELDS if key in value}
 
 
-def atomic_metadata(workspace: Path, value: dict[str, Any]) -> None:
-    path = metadata_path(workspace)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    sanitized = _sanitize_metadata(value)
-    if sanitized is None:
-        raise TypeError("HUD metadata must be an object")
-    encoded = (
-        json.dumps(sanitized, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
-    ).encode("utf-8")
+def _write_metadata(path: Path, data: dict[str, Any], label: str) -> None:
+    encoded = (json.dumps(data, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
     if len(encoded) > MAX_METADATA_BYTES:
-        raise ValueError("HUD metadata exceeds byte limit")
+        raise ValueError(f"HUD {label} exceeds byte limit")
+    path.parent.mkdir(parents=True, exist_ok=True)
     fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     temporary = Path(temporary_name)
     try:
@@ -208,22 +202,24 @@ def atomic_metadata(workspace: Path, value: dict[str, Any]) -> None:
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
-        try:
-            directory_fd = os.open(str(path.parent), os.O_RDONLY)
-        except OSError:
-            directory_fd = None
-        if directory_fd is not None:
+        if os.name != "nt":
             try:
-                os.fsync(directory_fd)
+                directory_fd = os.open(str(path.parent), os.O_RDONLY)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
             except OSError:
                 pass
-            finally:
-                os.close(directory_fd)
     finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+        temporary.unlink(missing_ok=True)
+
+
+def atomic_metadata(workspace: Path, value: dict[str, Any]) -> None:
+    sanitized = _sanitize_metadata(value)
+    if sanitized is None:
+        raise TypeError("HUD metadata must be an object")
+    _write_metadata(metadata_path(workspace), sanitized, "metadata")
 
 
 def atomic_side_panel_manifest(workspace: Path, value: dict[str, Any]) -> None:
@@ -237,36 +233,7 @@ def atomic_side_panel_manifest(workspace: Path, value: dict[str, Any]) -> None:
     path = side_panel_manifest_path(workspace)
     if not isinstance(value, dict) or value.get("type") != SIDEPANEL_INTENT_TYPE:
         raise TypeError("invalid HUD side-panel intent")
-    encoded = (json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
-    if len(encoded) > MAX_METADATA_BYTES:
-        raise ValueError("HUD side-panel intent exceeds byte limit")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
-    temporary = Path(temporary_name)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(encoded)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        try:
-            directory_fd = os.open(str(path.parent), os.O_RDONLY)
-        except OSError:
-            directory_fd = None
-        if directory_fd is not None:
-            try:
-                os.fsync(directory_fd)
-            except OSError:
-                pass
-            finally:
-                os.close(directory_fd)
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+    _write_metadata(path, value, "side-panel intent")
 
 
 class MetadataLock:
@@ -285,25 +252,31 @@ class MetadataLock:
             },
             separators=(",", ":"),
         )
+        uncertain = 0
         for attempt in range(LOCK_ACQUIRE_RETRIES):
             try:
                 self.handle = self.path.open("x", encoding="ascii")
-                self.handle.write(self.contents)
-                self.handle.flush()
-                return self
             except FileExistsError:
                 state = _existing_lock_state(self.path)
-                if state is None:
-                    # A release can unlink the lock between open("x") and
-                    # observation. Retry only when the path truly vanished;
-                    # an existing malformed/unknown lock remains fail-closed.
-                    if not self.path.exists() and not self.path.is_symlink():
-                        continue
-                    raise TimeoutError("HUD launcher is already running")
-                if state is True and not _lock_has_creation_identity(self.path):
-                    raise TimeoutError("HUD launcher is already running")
-                if _remove_stale_lock(self.path):
+                if state is False and _remove_stale_lock(self.path):
                     continue
+                if state is None and not self.path.exists() and not self.path.is_symlink():
+                    continue
+                uncertain = uncertain + 1 if state is None else 0
+            except PermissionError:
+                # Windows 上尚在刪除的鎖可能短暫拒絕獨佔建立。
+                uncertain += 1
+            else:
+                try:
+                    self.handle.write(self.contents)
+                    self.handle.flush()
+                except OSError:
+                    self.handle.close()
+                    raise
+                return self
+            # 初寫及釋放期間可能讀不到完整資料。只重試，絕不接管未確認的鎖。
+            if uncertain >= 3:
+                break
             if attempt + 1 < LOCK_ACQUIRE_RETRIES:
                 time.sleep(LOCK_RETRY_DELAY_SECONDS)
         raise TimeoutError("HUD launcher is already running")
@@ -425,23 +398,8 @@ def _lock_pid(raw: str) -> int | None:
         return None
 
 
-def _lock_has_creation_identity(path: Path) -> bool:
-    """Return whether an active lock carries a creation identity."""
-    try:
-        raw = path.read_text(encoding="ascii")
-        if not raw.lstrip().startswith("{"):
-            return False
-        value = json.loads(raw)
-        if not isinstance(value, dict):
-            return False
-        expected = value.get("processIdentity")
-        return isinstance(expected, str) and bool(expected)
-    except (FileNotFoundError, OSError, UnicodeDecodeError, TypeError, ValueError, json.JSONDecodeError):
-        return False
-
-
 def _existing_lock_state(path: Path) -> bool | None:
-    """Return True for active, False for stale, and None for unknown/malformed."""
+    """True for an identified owner, False for a stale lock, None if uncertain."""
     try:
         if path.stat().st_size > MAX_LOCK_BYTES:
             return None
@@ -460,7 +418,8 @@ def _existing_lock_state(path: Path) -> bool | None:
         if observed_identity is None:
             return None
         return observed_identity == expected_identity
-    return _pid_alive(pid)
+    # 舊格式沒有建立時間。只在確認 PID 已結束時回收。
+    return False if _pid_alive(pid) is False else None
 
 
 def _remove_stale_lock(path: Path) -> bool:

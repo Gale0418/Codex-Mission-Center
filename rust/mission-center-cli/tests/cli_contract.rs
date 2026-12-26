@@ -1622,3 +1622,80 @@ fn commitments_classify_stale_corrupt_and_duplicate_current_as_unknown_or_stale(
     assert_eq!(duplicate_payload["data"]["overallStatus"], "unknown");
     let _ = fs::remove_dir_all(duplicate_root);
 }
+
+#[test]
+fn simultaneous_hud_hooks_return_one_url_and_close_pipes_while_serving() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    let tasks = "| ID | Title | Status |\n| --- | --- | --- |\n| A | 任務 | Ready |\n";
+    let root = workspace(tasks);
+    let runtime = root.join("output/mission-center-runtime");
+    let (send, receive) = mpsc::channel();
+    // Keep stdin open until every launcher is waiting on the same workspace.
+    let mut children: Vec<_> = (0..6)
+        .map(|_| {
+            Command::new(env!("CARGO_BIN_EXE_mission-center"))
+                .args(["hook", "hud"])
+                .current_dir(&root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for (turn, mut child) in children.drain(..).enumerate() {
+        let input = serde_json::json!({
+            "hook_event_name": "UserPromptSubmit", "cwd": root, "prompt": "$mission-center",
+            "permission_mode": "default", "session_id": "hud-test", "turn_id": turn.to_string()
+        });
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let tx = send.clone();
+        thread::spawn(move || {
+            let _ = tx.send(child.wait_with_output());
+        });
+    }
+    drop(send);
+    let mut outputs = Vec::new();
+    while let Ok(output) = receive.recv_timeout(Duration::from_secs(10)) {
+        outputs.push(output);
+    }
+    let controls: Vec<_> = fs::read_dir(&runtime)
+        .unwrap()
+        .flatten()
+        .map(|item| item.path())
+        .filter(|p| p.extension().is_some_and(|ext| ext == "control"))
+        .collect();
+    // Stop only this fixture's companion before assertions, including on timeout.
+    for path in &controls {
+        fs::remove_file(path).unwrap();
+    }
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&fs::read(runtime.join("hud-autolaunch.json")).unwrap()).unwrap();
+    let url = receipt["url"].as_str().unwrap();
+    let lock_remains = runtime.join("hud-autolaunch.lock").exists();
+    let after = fs::read_to_string(root.join("MissionCenter/tasks.md")).unwrap();
+    let _ = fs::remove_dir_all(root);
+    assert_eq!(outputs.len(), 6, "a companion kept the host's pipes open");
+    assert_eq!(controls.len(), 1);
+    assert!(!lock_remains);
+    assert_eq!(after, tasks);
+    assert!(url.starts_with("http://127.0.0.1:"));
+    let mut launches = 0;
+    for output in outputs {
+        let output = output.unwrap();
+        assert!(output.status.success());
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let text = value["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .expect("hook reply");
+        assert!(text.contains(url));
+        launches += usize::from(text.contains("Launch status: launched."));
+    }
+    assert_eq!(launches, 1);
+}

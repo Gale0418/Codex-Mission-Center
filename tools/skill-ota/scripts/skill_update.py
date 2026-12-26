@@ -212,7 +212,7 @@ def safe_name(name):
 def linked(path):
     try:
         s=path.lstat()
-        return path.is_symlink() or bool(getattr(s,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400))
+        return stat.S_ISLNK(s.st_mode) or bool(getattr(s,"st_file_attributes",0)&getattr(stat,"FILE_ATTRIBUTE_REPARSE_POINT",0x400))
     except FileNotFoundError:
         return False
 
@@ -253,6 +253,16 @@ def verify_install(root,c):
     return marker
 
 
+def check_unique_paths(names):
+    # 與解壓檢查使用同一個大小寫規則，也保留安裝收據的路徑。
+    seen = {MARKER.casefold()}
+    for name in names:
+        key = name.casefold()
+        if key in seen:
+            raise ValueError("duplicate paths or case-insensitive path collision")
+        seen.add(key)
+
+
 def verify_zip(archive,c,release,dest):
     if archive.stat().st_size!=release["size"] or hash_file(archive)!=release["sha256"]:
         raise ValueError("release asset size or SHA-256 mismatch")
@@ -266,7 +276,8 @@ def verify_zip(archive,c,release,dest):
             if i.is_dir() or stat.S_ISLNK(i.external_attr>>16):
                 raise ValueError("directory entries or symlinks not permitted")
             names.append(i.filename)
-        if len({x.casefold() for x in names})!=len(names) or BUNDLE not in names:
+        check_unique_paths(names)
+        if BUNDLE not in names:
             raise ValueError("duplicate paths or missing bundle manifest")
         manifest=json.loads(z.read(BUNDLE))
         if (manifest.get("schema")!=1 or manifest.get("repository")!=c["repository"] or
@@ -473,9 +484,10 @@ def package(c,args):
         total+=size
         if total>MAX_BYTES or len(chosen)>=MAX_FILES-1:
             raise ValueError("package exceeds size/file limit")
-        if rel.casefold() in {x.casefold() for x in chosen}:
-            raise ValueError("case-insensitive path collision")
+        if rel in chosen:  # multiple Git index stages for the same path
+            raise ValueError("duplicate paths in package sources")
         chosen[rel]=path
+    check_unique_paths([BUNDLE, *chosen])
     required={"SKILL.md","skill-update.json","scripts/skill_update.py"}
     if not required<=set(chosen):
         raise ValueError("missing package files: "+str(required-set(chosen)))
@@ -543,6 +555,13 @@ def self_test():
             self.assertEqual(choose(self.c,a,"beta")["version"],"1.2.0-beta.1")
             self.assertEqual(choose(self.c,a,"dev")["version"],"2.0.0-dev.1")
             self.assertGreater(version_key("1.0.0"),version_key("1.0.0-beta.9"))
+        def test_channel_choice_is_order_independent(self):
+            from itertools import permutations
+            releases = [self.release("1.10.0",False), self.release("1.9.0",False),
+                        self.release("2.0.0-beta.1",True), self.release("2.1.0-dev.1",True)]
+            for order in permutations(releases):
+                for channel, expected in (("stable","1.10.0"), ("beta","2.0.0-beta.1"), ("dev","2.1.0-dev.1")):
+                    self.assertEqual(choose(self.c,list(order),channel)["version"],expected)
         def test_release_identity(self):
             r=self.release("1.1.0",False)
             r["assets"][0]["digest"]=None
@@ -554,6 +573,26 @@ def self_test():
             for name in ("../x","/x","x\\y","a/../b","a/.git/x","CON","a:stream","a//b","a."):
                 with self.subTest(name=name),self.assertRaises(ValueError):
                     safe_name(name)
+        def test_package_rejects_duplicate_index_entries(self):
+            from unittest.mock import patch
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td).resolve()
+                (root/"item").write_bytes(b"ok")
+                args = argparse.Namespace(repo_root=root, out=root/"asset.zip")
+                cfg = dict(self.c, package_paths=["item"])
+                with patch(__name__+".ROOT",root), patch.object(subprocess,"check_output",return_value=b"item\0item\0"):
+                    with self.assertRaisesRegex(ValueError,"duplicate paths"):
+                        package(cfg,args)
+                self.assertFalse(args.out.exists())
+        def test_path_casefolding_and_reserved_names(self):
+            import itertools
+            values = ["a", "A", "ss", "ß", "目錄/a", "目錄/A", MARKER.upper()]
+            for pair in itertools.product(values, repeat=2):
+                if len({x.casefold() for x in (*pair, MARKER)}) == 3:
+                    check_unique_paths(pair)
+                else:
+                    with self.assertRaises(ValueError):
+                        check_unique_paths(pair)
         def payload(self,root,v):
             root.mkdir()
             write_json(root/"skill-update.json",dict(self.c,version=v))

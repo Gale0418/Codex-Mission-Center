@@ -13,7 +13,7 @@ members = [
 version = "0.5.3"
 edition = "2024"
 license = "MIT"
-rust-version = "1.98"
+rust-version = "1.101"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

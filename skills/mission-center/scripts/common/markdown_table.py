@@ -16,15 +16,13 @@ _SEPARATOR = re.compile(r":?-{3,}:?")
 
 def split_cells(line: str) -> list[str]:
     """Split one Markdown table row, honoring ``\\|`` and ``\\\\`` escapes."""
-    text = line.strip()
-    if text.startswith("|"):
-        text = text[1:]
-    if text.endswith("|") and not text.endswith("\\|"):
-        text = text[:-1]
+    text = line.strip().removeprefix("|")
+    if "\\" not in text:
+        return [cell.strip() for cell in text.removesuffix("|").split("|")]
     cells: list[str] = []
     current: list[str] = []
     escaped = False
-    for char in text:
+    for index, char in enumerate(text):
         if escaped:
             if char not in ("|", "\\"):
                 current.append("\\")
@@ -34,7 +32,9 @@ def split_cells(line: str) -> list[str]:
             escaped = True
         elif char == "|":
             cells.append("".join(current).strip())
-            current = []
+            if index + 1 == len(text):
+                return cells
+            current.clear()
         else:
             current.append(char)
     if escaped:

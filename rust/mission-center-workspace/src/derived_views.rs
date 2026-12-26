@@ -30,10 +30,10 @@ pub(crate) fn render_views(
     tasks: &[Task],
     input: &RenderInput<'_>,
 ) -> Result<DerivedViews, CoreError> {
-    let working_set_count = working_set_tasks(tasks).len();
+    let items = working_set_tasks(tasks);
     Ok(DerivedViews {
-        brief: render_brief(input, working_set_count)?,
-        working_set: render_working_set(tasks, input.tasks_fingerprint, input.language),
+        brief: render_brief(input, items.len())?,
+        working_set: render_working_set(tasks, &items, input.tasks_fingerprint, input.language),
         focus: render_focus(tasks, input.tasks_fingerprint, input.language),
     })
 }
@@ -134,7 +134,7 @@ fn working_set_tasks(tasks: &[Task]) -> Vec<&Task> {
         .iter()
         .filter(|task| task.status == TaskStatus::Ready)
         .collect();
-    ready.sort_by(|left, right| task_priority_key(left).cmp(&task_priority_key(right)));
+    keep_first(&mut ready, WORKING_SET_LIMIT);
     for task in ready {
         admit_working_task(&mut selected, &mut seen, task);
         if selected.len() == WORKING_SET_LIMIT {
@@ -163,6 +163,16 @@ fn task_priority_key(task: &Task) -> (u32, &str) {
     (value, task.id.as_str())
 }
 
+// 只排序會顯示的前幾項。任務 ID 是唯一的次排序鍵，原始任務順序不變。
+fn keep_first(items: &mut Vec<&Task>, limit: usize) {
+    let compare = |a: &&Task, b: &&Task| task_priority_key(a).cmp(&task_priority_key(b));
+    if items.len() > limit {
+        items.select_nth_unstable_by(limit, compare);
+        items.truncate(limit);
+    }
+    items.sort_unstable_by(compare);
+}
+
 fn next_candidates(tasks: &[Task]) -> Vec<&Task> {
     let done: HashSet<&str> = tasks
         .iter()
@@ -178,17 +188,16 @@ fn next_candidates(tasks: &[Task]) -> Vec<&Task> {
                 })
         })
         .collect();
-    candidates.sort_by(|left, right| {
-        task_priority_key(left)
-            .cmp(&task_priority_key(right))
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    candidates.truncate(2);
+    keep_first(&mut candidates, 2);
     candidates
 }
 
-fn render_working_set(tasks: &[Task], fingerprint: &str, language: WorkspaceLanguage) -> String {
-    let items = working_set_tasks(tasks);
+fn render_working_set(
+    tasks: &[Task],
+    items: &[&Task],
+    fingerprint: &str,
+    language: WorkspaceLanguage,
+) -> String {
     let candidates = next_candidates(tasks);
     let (title, source, count, headers, candidate_title, candidate_note) = match language {
         WorkspaceLanguage::English => (
@@ -603,6 +612,73 @@ fn render_brief(input: &RenderInput<'_>, working_count: usize) -> Result<String,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_ranking_matches_full_sort_with_anchor_dependency_and_urgent_overlaps() {
+        let mut seed = 20261226u64;
+        for trial in 0..512 {
+            let mut roll = || {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                (seed >> 32) as usize
+            };
+            let n = 1 + roll() % 120;
+            let mut source = "| ID | Title | Priority | Status | Depends on |\n| --- | --- | --- | --- | --- |\n".to_owned();
+            for i in 0..n {
+                let status = ["Ready", "Ready", "Ready", "Backlog", "Backlog", "Done"][roll() % 6];
+                let priority = ["P1", "P2", "p3", "P10", "P2", "-", "P0"][roll() % 7];
+                let dependency = if roll() % 3 == 0 {
+                    format!("T{}", roll() % n)
+                } else {
+                    String::new()
+                };
+                source.push_str(&format!(
+                    "| T{i} | X | {priority} | {status} | {dependency} |\n"
+                ));
+            }
+            let mut tasks = mission_center_core::parse_tasks(&source).unwrap();
+            if n >= 2 && trial % 2 == 0 {
+                tasks[0].status = TaskStatus::InProgress;
+                tasks[0].dependencies = vec!["T1".to_owned()];
+                tasks[1].status = TaskStatus::Ready;
+            }
+            let mut ready: Vec<_> = tasks
+                .iter()
+                .filter(|t| t.status == TaskStatus::Ready)
+                .collect();
+            ready.sort_by_key(|t| task_priority_key(t));
+            let eligible = |t: &&Task| !matches!(t.status, TaskStatus::Done | TaskStatus::Backlog);
+            let mut seen = HashSet::new();
+            let active = tasks.iter().find(|t| t.status == TaskStatus::InProgress);
+            let expected: Vec<_> = active
+                .into_iter()
+                .chain(tasks.iter().filter(|t| t.priority == "P0"))
+                .chain(
+                    tasks
+                        .iter()
+                        .filter(|t| active.is_some_and(|a| a.dependencies.contains(&t.id))),
+                )
+                .chain(ready)
+                .filter(eligible)
+                .filter(|t| seen.insert(&t.id))
+                .take(6)
+                .collect();
+            assert_eq!(working_set_tasks(&tasks), expected, "trial {trial}");
+            let mut backlog: Vec<_> = tasks
+                .iter()
+                .filter(|t| {
+                    t.status == TaskStatus::Backlog
+                        && t.dependencies.iter().all(|id| {
+                            tasks
+                                .iter()
+                                .any(|x| &x.id == id && x.status == TaskStatus::Done)
+                        })
+                })
+                .collect();
+            backlog.sort_by_key(|t| task_priority_key(t));
+            backlog.truncate(2);
+            assert_eq!(next_candidates(&tasks), backlog);
+        }
+    }
 
     #[test]
     fn brief_keeps_language_date_and_none_fallbacks() {

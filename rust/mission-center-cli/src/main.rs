@@ -3624,26 +3624,60 @@ struct HudReady {
     session_nonce: String,
 }
 
+// Share the exclusive-create protocol with the compatibility launcher. Contenders
+// must re-check the completed receipt under the same lock before spawning again.
 struct HudFileLock {
+    _file: fs::File,
+    #[cfg(unix)]
     path: PathBuf,
 }
 
 impl HudFileLock {
     fn acquire(path: &Path) -> Result<Self, String> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|_| "hud launcher 正由另一個 hook 使用中".to_owned())?;
-        Ok(Self {
-            path: path.to_owned(),
-        })
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x04000000;
+            // Let the OS release exactly this file, even on abrupt process exit.
+            options
+                .share_mode(0)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE);
+        }
+        let deadline = Instant::now() + Duration::from_secs(4);
+        loop {
+            match options.open(path) {
+                Ok(file) => {
+                    return Ok(Self {
+                        _file: file,
+                        #[cfg(unix)]
+                        path: path.to_owned(),
+                    });
+                }
+                Err(error)
+                    if (error.kind() == std::io::ErrorKind::AlreadyExists
+                        || (cfg!(windows)
+                            && error.kind() == std::io::ErrorKind::PermissionDenied))
+                        && Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(_) => return Err("hud launcher 無法取得獨佔鎖".to_owned()),
+            }
+        }
     }
 }
 
+#[cfg(unix)]
 impl Drop for HudFileLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(held), Ok(current)) = (self._file.metadata(), fs::symlink_metadata(&self.path))
+            && (held.dev(), held.ino()) == (current.dev(), current.ino())
+        {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -3760,8 +3794,21 @@ fn valid_hud_metadata(metadata: &HudProcessMetadata, runtime_dir: &Path, now: u6
         && Path::new(&metadata.control_file).parent() == Some(runtime_dir)
 }
 
-fn remove_hud_control(metadata: &HudProcessMetadata) {
-    let _ = fs::remove_file(&metadata.control_file);
+// A stale receipt is a cache miss. Only a matching control file in this
+// runtime directory belongs to the launcher and may be retired.
+fn owned_hud_control(runtime: &Path, nonce: &str, recorded: &str) -> Option<PathBuf> {
+    if !valid_hud_fingerprint(nonce) {
+        return None;
+    }
+    let path = runtime.join(format!("hud-{nonce}.control"));
+    if path != Path::new(recorded) {
+        return None;
+    }
+    let info = fs::symlink_metadata(&path).ok()?;
+    if !info.is_file() || info.len() != nonce.len() as u64 {
+        return None;
+    }
+    (fs::read(&path).ok()? == nonce.as_bytes()).then_some(path)
 }
 
 fn write_hud_side_panel_manifest(
@@ -3809,7 +3856,9 @@ fn spawn_hud_child(
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     #[cfg(windows)]
-    command.creation_flags(0x00000208);
+    // Null standard streams alone leave the hook's inherited pipes open for
+    // the lifetime of the companion. The host needs EOF as soon as we return.
+    command.inherit_handles(false).creation_flags(0x00000208);
     #[cfg(unix)]
     command.process_group(0);
     let mut child = command
@@ -3871,8 +3920,13 @@ fn hud_background_launch(
         .map(|duration| duration.as_secs())
         .unwrap_or_default();
     if let Some(mut previous) = read_hud_metadata(&metadata_path)? {
-        if valid_hud_metadata(&previous, &runtime_dir, now)
-            && fs::metadata(&previous.control_file).is_ok()
+        let control = owned_hud_control(
+            &runtime_dir,
+            &previous.session_nonce,
+            &previous.control_file,
+        );
+        if control.is_some()
+            && valid_hud_metadata(&previous, &runtime_dir, now)
             && probe_loopback_health(
                 previous.port,
                 &previous.workspace_fingerprint,
@@ -3895,7 +3949,9 @@ fn hud_background_launch(
             write_hud_side_panel_manifest(&runtime_dir, &previous)?;
             return Ok((previous, status));
         }
-        remove_hud_control(&previous);
+        if let Some(path) = control {
+            let _ = fs::remove_file(path);
+        }
         let _ = fs::remove_file(&metadata_path);
         let _ = fs::remove_file(runtime_dir.join("hud-side-panel.json"));
     }
@@ -6259,6 +6315,27 @@ mod hook_route_tests {
         );
         assert!(hook_resume("resume xxxxxxxxxxxxxxxxxxxxxx mission"));
         assert!(!hook_resume("resume xxxxxxxxxxxxxxxxxxxxxxx mission"));
+    }
+
+    #[test]
+    fn only_exact_control_receipts_own_a_file() {
+        let root = env::temp_dir().join(format!("hud-ownership-{}", unique_nonce()));
+        fs::create_dir(&root).unwrap();
+        let nonce = "a".repeat(64);
+        let path = root.join(format!("hud-{nonce}.control"));
+        let recorded = path.to_str().unwrap();
+        for contents in ["", "wrong", &"b".repeat(64), &nonce] {
+            fs::write(&path, contents).unwrap();
+            for token in [nonce.as_str(), "bad", &"c".repeat(64)] {
+                let owns = owned_hud_control(&root, token, recorded);
+                assert_eq!(owns.is_some(), contents == nonce && token == nonce);
+                assert!(owned_hud_control(&root, token, "other.control").is_none());
+                assert!(owned_hud_control(&root.join("other"), token, recorded).is_none());
+            }
+            assert_eq!(fs::read_to_string(&path).unwrap(), contents);
+        }
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
     }
 
     #[test]

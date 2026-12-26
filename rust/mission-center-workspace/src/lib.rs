@@ -3772,10 +3772,7 @@ impl MissionWorkspace {
             Err(WorkspaceError::NotFound { .. }) => Vec::new(),
             Err(error) => return Err(error),
         };
-        let text = String::from_utf8(bytes).map_err(|_| WorkspaceError::InvalidUtf8 {
-            path: ledger.clone(),
-        })?;
-        let all = parse_pulse_ledger(text.as_bytes(), &ledger)?;
+        let all = parse_pulse_ledger(&bytes, &ledger)?;
         let requested_id = task_id.or_else(|| all.last().map(|record| record.task_id.as_str()));
         let selected =
             requested_id.and_then(|id| tasks.iter().find(|task| task.id.eq_ignore_ascii_case(id)));
@@ -3784,108 +3781,73 @@ impl MissionWorkspace {
                 "handoff task is absent from canonical tasks.md".to_owned(),
             ));
         }
-        let records: Vec<&PulseRecord> = all
-            .iter()
-            .filter(|record| requested_id.is_some_and(|id| record.task_id.eq_ignore_ascii_case(id)))
-            .collect();
-        let latest = records.last();
-        let action = selected
-            .filter(|task| task.status != mission_center_core::TaskStatus::Done)
-            .and_then(|_| latest.map(|value| value.next_action.as_str()));
-        let found = selected.is_some() && latest.is_some();
-        let chain = latest.map_or_else(Vec::new, |latest| {
-            let mut chain = Vec::new();
-            let mut current = Some(*latest);
-            while let Some(record) = current {
-                chain.push(record);
-                current = record
-                    .causal_parent
-                    .as_deref()
-                    .and_then(|parent| all.iter().find(|item| item.pulse_id == parent));
-            }
-            chain.reverse();
-            chain
-        });
-        let canonical = selected.map_or_else(|| "null".to_owned(), canonical_task_json);
-        let latest_json = latest.map_or_else(|| "null".to_owned(), |record| pulse_json(record));
         let task_json = selected.map_or_else(|| "null".to_owned(), |task| json_quote(&task.id));
-        if !found {
+        let mut earlier = all.iter().rev();
+        let Some(latest) = earlier
+            .find(|record| requested_id.is_some_and(|id| record.task_id.eq_ignore_ascii_case(id)))
+        else {
             return Ok(format!(
                 "{{\"schemaVersion\":\"1.0\",\"route\":\"handoff\",\"taskId\":{},\"found\":false,\"pulses\":[],\"bytes\":0,\"maxBytes\":8192,\"truncated\":false,\"content\":null}}",
                 task_json
             ));
-        }
+        };
+        let canonical = selected.map_or_else(|| "null".to_owned(), canonical_task_json);
+        let actionable = selected.is_some_and(|task| task.status != TaskStatus::Done);
+        let (action, source) = if actionable {
+            (json_quote(&latest.next_action), "\"execution-pulse\"")
+        } else {
+            ("null".to_owned(), "null")
+        };
+        let parent = latest
+            .causal_parent
+            .as_deref()
+            .map_or_else(|| "null".to_owned(), json_quote);
         let make_body = |latest_json: &str, chain_json: &str, truncated: bool| {
-            let history_field = if found {
-                format!("\"causalChain\":[{}]", chain_json)
-            } else {
-                "\"pulses\":[]".to_owned()
-            };
             format!(
-                "{{\"schemaVersion\":\"1.0\",\"route\":\"handoff\",\"taskId\":{},\"found\":{},\"lifecycleSource\":\"tasks.md\",\"canonicalTask\":{},\"latestPulse\":{},\"nextAction\":{},\"executionNextAction\":{},\"nextActionSource\":{},\"executionOnly\":{},\"budgetRemaining\":{},\"evidenceRef\":{},\"causalParent\":{},{},\"truncated\":{}}}",
-                task_json,
-                if found { "true" } else { "false" },
-                canonical,
-                latest_json,
-                action.map_or_else(|| "null".to_owned(), json_quote),
-                action.map_or_else(|| "null".to_owned(), json_quote),
-                action.map_or_else(|| "null".to_owned(), |_| json_quote("execution-pulse")),
-                if action.is_some() { "true" } else { "false" },
-                latest.map_or_else(
-                    || "null".to_owned(),
-                    |record| record.budget_remaining.to_string()
-                ),
-                latest.map_or_else(
-                    || "null".to_owned(),
-                    |record| json_quote(&record.evidence_ref)
-                ),
-                latest.map_or_else(
-                    || "null".to_owned(),
-                    |record| record
-                        .causal_parent
-                        .as_deref()
-                        .map_or_else(|| "null".to_owned(), json_quote)
-                ),
-                history_field,
-                if truncated { "true" } else { "false" }
+                "{{\"schemaVersion\":\"1.0\",\"route\":\"handoff\",\"taskId\":{task_json},\"found\":true,\"lifecycleSource\":\"tasks.md\",\"canonicalTask\":{canonical},\"latestPulse\":{latest_json},\"nextAction\":{action},\"executionNextAction\":{action},\"nextActionSource\":{source},\"executionOnly\":{actionable},\"budgetRemaining\":{},\"evidenceRef\":{},\"causalParent\":{parent},\"causalChain\":[{chain_json}],\"truncated\":{truncated}}}",
+                latest.budget_remaining,
+                json_quote(&latest.evidence_ref),
             )
         };
-        let mut chain_start = 0usize;
-        let body = loop {
-            let chain_json = chain[chain_start..]
-                .iter()
-                .map(|record| pulse_json(record))
-                .collect::<Vec<_>>()
-                .join(",");
-            let candidate = make_body(&latest_json, &chain_json, chain_start > 0);
-            if candidate.len() <= 8 * 1024 || chain_start + 1 >= chain.len() {
-                break candidate;
+        // Validation guarantees every parent precedes its child. A single
+        // backwards scan can stop at the first link outside the byte budget.
+        // "false" costs one byte more than "true" at the root of the chain.
+        let latest_json = pulse_json(latest);
+        let mut size = make_body(&latest_json, "", true).len();
+        let mut chain = Vec::new();
+        let mut current = Some(latest);
+        while let Some(record) = current {
+            let encoded = pulse_json(record);
+            size += encoded.len() + usize::from(!chain.is_empty());
+            if !chain.is_empty() && size + usize::from(record.causal_parent.is_none()) > 8192 {
+                break;
             }
-            chain_start += 1;
-        };
-        let base = body;
-        let encoded_content = json_quote(&base);
-        let mut body = format!(
-            "{{{},\"bytes\":{},\"maxBytes\":8192,\"content\":{}}}",
-            &base[1..base.len() - 1],
-            base.len(),
-            encoded_content
-        );
-        if body.len() > 8 * 1024 {
-            let compact = latest.map_or_else(|| "null".to_owned(), |record| {
-                format!(
-                    "{{\"pulseId\":{},\"taskId\":{},\"nextAction\":{},\"budgetRemaining\":{},\"causalParent\":{}}}",
-                    json_quote(&record.pulse_id), json_quote(&record.task_id),
-                    json_quote(&record.next_action), record.budget_remaining,
-                    record.causal_parent.as_deref().map_or_else(|| "null".to_owned(), json_quote))
-            });
-            let compact_base = make_body(&compact, "", true);
-            body = format!(
+            chain.push(encoded);
+            current = record
+                .causal_parent
+                .as_deref()
+                .and_then(|id| earlier.find(|item| item.pulse_id == id));
+        }
+        chain.reverse();
+        let base = make_body(&latest_json, &chain.join(","), current.is_some());
+        let wrap = |text: &str| {
+            format!(
                 "{{{},\"bytes\":{},\"maxBytes\":8192,\"content\":{}}}",
-                &compact_base[1..compact_base.len() - 1],
-                compact_base.len(),
-                json_quote(&compact_base)
+                &text[1..text.len() - 1],
+                text.len(),
+                json_quote(text)
+            )
+        };
+        let mut body = wrap(&base);
+        if body.len() > 8192 {
+            let compact = format!(
+                "{{\"pulseId\":{},\"taskId\":{},\"nextAction\":{},\"budgetRemaining\":{},\"causalParent\":{parent}}}",
+                json_quote(&latest.pulse_id),
+                json_quote(&latest.task_id),
+                json_quote(&latest.next_action),
+                latest.budget_remaining
             );
+            body = wrap(&make_body(&compact, "", true));
         }
         if body.len() > 8 * 1024 {
             return Err(WorkspaceError::TooLarge {
@@ -4594,7 +4556,7 @@ fn canonical_task_json(task: &Task) -> String {
 }
 
 fn parse_pulse_ledger(bytes: &[u8], path: &Path) -> Result<Vec<PulseRecord>, WorkspaceError> {
-    let text = String::from_utf8(bytes.to_vec()).map_err(|_| WorkspaceError::InvalidUtf8 {
+    let text = std::str::from_utf8(bytes).map_err(|_| WorkspaceError::InvalidUtf8 {
         path: path.to_path_buf(),
     })?;
     let mut records = Vec::new();
@@ -4610,24 +4572,25 @@ fn parse_pulse_ledger(bytes: &[u8], path: &Path) -> Result<Vec<PulseRecord>, Wor
         }
         records.push(parse_pulse_record(line)?);
     }
-    let mut seen = Vec::new();
-    for (index, record) in records.iter().enumerate() {
-        if seen.iter().any(|id| id == &record.pulse_id) {
+    // Only earlier records can be parents. Keep the more specific error for
+    // forward references without scanning the entire ledger on the happy path.
+    let mut prior =
+        std::collections::HashMap::<&String, &PulseRecord>::with_capacity(records.len());
+    for record in &records {
+        if prior.contains_key(&record.pulse_id) {
             return Err(WorkspaceError::InvalidReceipt(
                 "duplicate pulseId".to_owned(),
             ));
         }
         if let Some(parent) = &record.causal_parent {
-            let position = records
-                .iter()
-                .position(|item| &item.pulse_id == parent)
-                .ok_or_else(|| WorkspaceError::ClaimRejected("unknown causal parent".to_owned()))?;
-            if position >= index {
-                return Err(WorkspaceError::ClaimRejected(
-                    "causal parent must precede child".to_owned(),
-                ));
-            }
-            let parent_record = &records[position];
+            let Some(parent_record) = prior.get(parent) else {
+                let reason = if records.iter().any(|item| &item.pulse_id == parent) {
+                    "causal parent must precede child"
+                } else {
+                    "unknown causal parent"
+                };
+                return Err(WorkspaceError::ClaimRejected(reason.to_owned()));
+            };
             if !parent_record.task_id.eq_ignore_ascii_case(&record.task_id) {
                 return Err(WorkspaceError::ClaimRejected(
                     "causal parent task mismatch".to_owned(),
@@ -4640,7 +4603,7 @@ fn parse_pulse_ledger(bytes: &[u8], path: &Path) -> Result<Vec<PulseRecord>, Wor
                 ));
             }
         }
-        seen.push(record.pulse_id.clone());
+        prior.insert(&record.pulse_id, record);
     }
     Ok(records)
 }
@@ -4729,7 +4692,8 @@ fn parse_pulse_record(text: &str) -> Result<PulseRecord, WorkspaceError> {
     let value = |name: &str| {
         fields
             .iter()
-            .find_map(|(key, value, null)| (key == name).then_some((value.clone(), *null)))
+            .find(|(key, _, _)| key == name)
+            .map(|(_, value, null)| (value.clone(), *null))
     };
     let get = |name: &str| {
         value(name)
@@ -7304,6 +7268,55 @@ mod tests {
         assert!(normalized.contains("\r\n## Appendix\r\n| Keep | exact |\r\n"));
         assert!(!normalized.replace("\r\n", "").contains('\n'));
         assert_eq!(normalized.matches("| MC-").count(), 7_000);
+    }
+
+    #[test]
+    fn bounded_handoff_keeps_a_matching_suffix_without_reactivating_done_tasks() {
+        let fixture = fixture();
+        let workspace = &fixture.workspace;
+        let ledger = workspace.mission_dir().join("execution-ledger.jsonl");
+        let mut source = String::new();
+        for i in 0usize..80 {
+            // Two interleaved tasks. Each history only visits the same task.
+            let record = json!({
+                "schemaVersion":"1.0", "kind":"execution-pulse", "pulseId":format!("p{i}"),
+                "taskId":format!("T{}", i % 2), "phase":"verify", "outcome":"確認\"紀錄",
+                "nextAction":"續做", "evidenceRef":"test", "budgetRemaining":i,
+                "causalParent":(i>=2).then(|| format!("p{}", i-2)), "recordedAt":"2026-01-01T00:00:00Z"
+            });
+            source.push_str(&record.to_string());
+            source.push('\n');
+            if i % 2 == 0 {
+                continue;
+            }
+            fs::write(&ledger, &source).unwrap();
+            for status in ["Ready", "Done"] {
+                fs::write(workspace.tasks_path(), format!(
+                    "| ID | Title | Status |\n| --- | --- | --- |\n| T0 | A | Review |\n| T1 | B | {status} |\n"
+                )).unwrap();
+                let body = workspace.handoff_json(Some("t1")).unwrap();
+                let data: Value = serde_json::from_str(&body).unwrap();
+                let content = data["content"].as_str().unwrap();
+                assert!(body.len() <= 8192);
+                assert_eq!(data["bytes"], content.len());
+                assert_eq!(data["latestPulse"]["pulseId"], format!("p{i}"));
+                assert_eq!(data["latestPulse"]["nextAction"], "續做");
+                let action = if status == "Done" {
+                    Value::Null
+                } else {
+                    json!("續做")
+                };
+                assert_eq!(data["executionOnly"], status != "Done");
+                assert_eq!(data["nextAction"], action);
+                assert_eq!(data["executionNextAction"], action);
+                let chain = data["causalChain"].as_array().unwrap();
+                assert_eq!(data["truncated"], chain.len() < i.div_ceil(2));
+                for (offset, pulse) in chain.iter().rev().enumerate() {
+                    assert_eq!(pulse["pulseId"], format!("p{}", i - 2 * offset));
+                }
+            }
+            assert_eq!(fs::read_to_string(&ledger).unwrap(), source);
+        }
     }
 
     #[test]

@@ -76,15 +76,38 @@ if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) {
     Fail-Selector 'selected binary is missing'
 }
 try {
-    $actualSha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+    # A parent host can supply a module search path that omits Get-FileHash.
+    # The same SHA-256 verification must run in a minimal Windows host.
+    if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {
+        $actualSha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash
+    } else {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $stream = $null
+        try {
+            $stream = [System.IO.File]::OpenRead($binary)
+            $actualSha256 = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '')
+        } finally {
+            if ($null -ne $stream) { $stream.Dispose() }
+            $sha.Dispose()
+        }
+    }
 } catch {
     Fail-Selector 'selected binary cannot be hashed'
 }
-if ($actualSha256 -ne ([string]$artifact.sha256).ToLowerInvariant()) {
+if ($actualSha256 -ine [string]$artifact.sha256) {
     Fail-Selector 'selected binary checksum mismatch'
 }
 
-& $binary @args
+# Supply the default local date directly on the common read-only paths. This
+# avoids a second host startup inside the CLI. Explicit dates and all other
+# argument shapes are forwarded unchanged, including invalid input and help.
+if ($args.Count -in @(1, 3) -and $args[0] -cin @('status', 'resume', 'reconcile') -and
+    ($args.Count -eq 1 -or ($args[1] -ceq '--root' -and $args[2] -notlike '-*'))) {
+    $localDate = [DateTime]::Now.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+    & $binary @args --date $localDate
+} else {
+    & $binary @args
+}
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }

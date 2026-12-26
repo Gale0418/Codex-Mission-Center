@@ -27,7 +27,6 @@ import shlex
 import subprocess
 import sys
 import unittest
-import warnings
 from pathlib import Path
 from typing import Any
 
@@ -307,19 +306,10 @@ def _assert_no_actionable_done_handoff(test: unittest.TestCase, payload: dict[st
         test.fail(f"{side} resume handoff must be an object or null")
     canonical = handoff.get("canonicalTask")
     status = canonical.get("Status", canonical.get("status", "")) if isinstance(canonical, dict) else ""
-    next_action = handoff.get("nextAction", handoff.get("executionNextAction", ""))
-    actionable = str(status).casefold() == "done" and bool(str(next_action).strip()) and str(next_action).strip().casefold() not in {"none", "no action", "n/a", "無", "無動作"}
-    if not actionable:
-        return
-    message = "all-Done + inactive resume returned an actionable Done handoff"
-    if side == "python":
-        # Known Wave 0 oracle debt: keep CI green while preserving a visible,
-        # opt-in failure path for projects that want to close the debt now.
-        warnings.warn(message, RuntimeWarning, stacklevel=2)
-        if os.environ.get("MISSION_CENTER_STRICT_ORACLE_DEBT") == "1":
-            test.fail(message)
-    else:
-        test.fail(message)
+    if str(status).casefold() == "done":
+        for field in ("nextAction", "executionNextAction", "nextActionSource"):
+            test.assertIsNone(handoff.get(field), f"{side}: Done still exposes {field}")
+        test.assertIs(handoff.get("executionOnly"), False, side)
 
 
 @unittest.skipUnless(
@@ -439,6 +429,50 @@ class RustDifferentialTests(unittest.TestCase):
                 if path.is_file()
             }
             self.assertEqual(before, after)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows platform selector")
+    def test_verified_windows_selector_preserves_dates_and_rejects_a_bad_digest(self):
+        from datetime import date
+        import hashlib
+        import shutil
+
+        with workspace_tempdir("selector-test-") as temp:
+            parent = Path(temp)
+            workspace = _copy_fixture(parent)
+            directory = parent / "local plugin"
+            target = "bin/windows-x86_64/mission-center.exe"
+            binary = directory / target
+            binary.parent.mkdir(parents=True)
+            shutil.copyfile(RUST_BINARY, binary)
+            selector = directory / "bin/mission-center.ps1"
+            shutil.copyfile(ROOT / "bin/mission-center.ps1", selector)
+            (directory / ".codex-plugin").mkdir()
+            shutil.copyfile(ROOT / ".codex-plugin/plugin.json", directory / ".codex-plugin/plugin.json")
+            version = json.loads((directory / ".codex-plugin/plugin.json").read_text(encoding="utf-8"))["version"]
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            artifact = dict(platform="windows-x86_64", version=version, os="windows",
+                            arch="x86_64", path=target, executable=target, sha256=digest)
+            manifest = dict(schemaVersion="1.0", pluginName="mission-center", version=version,
+                            artifacts=[artifact] + [{"platform": platform} for platform in
+                                                    ("linux-x86_64", "macos-aarch64", "macos-x86_64")])
+
+            def launch(*extra):
+                (directory / "platform-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+                return subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-File",
+                                       str(selector), "status", "--root", str(workspace), *extra],
+                                      capture_output=True, timeout=25, cwd=parent)
+
+            for explicit in (None, "2026-08-09"):
+                before = date.today().isoformat()
+                proc = launch(*(["--date", explicit] if explicit else []))
+                self.assertIn(proc.returncode, (0, 1), proc.stderr)
+                selected = json.loads(proc.stdout)["data"]["date"]
+                self.assertIn(selected, [explicit] if explicit else [before, date.today().isoformat()])
+            artifact["sha256"] = "0" * 64
+            rejected = launch()
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertFalse(rejected.stdout.strip())
+            self.assertIn(b"checksum mismatch", rejected.stderr)
 
     def test_all_done_inactive_resume_has_no_actionable_done_handoff(self):
         _, _, run_resume, _ = _load_python_modules()

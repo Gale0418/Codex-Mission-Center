@@ -758,32 +758,21 @@ def _read_execution_ledger(workspace: Path) -> list[dict[str, Any]]:
         normalized["recordedAt"] = recorded_at
         records.append(normalized)
         parsed_times[normalized["pulseId"]] = parsed_recorded_at
-    ids = {record["pulseId"] for record in records}
-    by_id = {record["pulseId"]: record for record in records}
-    prior_ids: set[str] = set()
+    # A parent must already have appeared. Each edge strictly decreases
+    # the record index, so a second cycle walk from every record is redundant.
+    prior: dict[str, dict[str, Any]] = {}
     for record in records:
         parent = record.get("causalParent")
-        if parent is not None and parent not in ids:
-            raise ValueError(f"execution ledger has an unknown causalParent: {parent}")
-        if parent is not None and by_id.get(parent, {}).get("taskId", "").strip().casefold() != record.get("taskId", "").strip().casefold():
-            raise ValueError(
-                f"execution ledger causalParent must belong to the same task: {parent}"
-            )
-        if parent is not None and parent not in prior_ids:
-            raise ValueError(f"execution ledger causalParent must precede its child: {parent}")
-        if parent is not None and parsed_times[parent] > parsed_times[record["pulseId"]]:
-            raise ValueError(f"execution ledger causalParent recordedAt must precede or equal its child: {parent}")
-        prior_ids.add(record["pulseId"])
-    for record in records:
-        visited: set[str] = set()
-        current: dict[str, Any] | None = record
-        while current is not None:
-            pulse_id = current["pulseId"]
-            if pulse_id in visited:
-                raise ValueError("execution ledger contains a causal cycle")
-            visited.add(pulse_id)
-            parent = current.get("causalParent")
-            current = by_id.get(parent) if parent else None
+        if parent is not None:
+            if parent not in seen:
+                raise ValueError(f"execution ledger has an unknown causalParent: {parent}")
+            if parent not in prior:
+                raise ValueError(f"execution ledger causalParent must precede its child: {parent}")
+            if prior[parent]["taskId"].strip().casefold() != record["taskId"].strip().casefold():
+                raise ValueError(f"execution ledger causalParent must belong to the same task: {parent}")
+            if parsed_times[parent] > parsed_times[record["pulseId"]]:
+                raise ValueError(f"execution ledger causalParent recordedAt must precede or equal its child: {parent}")
+        prior[record["pulseId"]] = record
     return records
 
 
@@ -902,20 +891,14 @@ def _handoff_packet(
     max_bytes: int,
     canonical_task: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    selected = [record for record in records if task_id is None or record["taskId"].casefold() == task_id.strip().casefold()]
-    if not selected:
+    wanted = task_id.strip().casefold() if task_id is not None else None
+    earlier = reversed(records)
+    latest = next((r for r in earlier if wanted is None or r["taskId"].casefold() == wanted), None)
+    if latest is None:
         return {"schemaVersion": "1.0", "route": "handoff", "taskId": task_id, "found": False, "pulses": [], "bytes": 0, "maxBytes": max_bytes, "truncated": False, "content": None}
-    latest = selected[-1]
     if canonical_task is None:
         raise ValueError(f"execution ledger latest task is missing from canonical tasks.md: {latest['taskId']}")
-    by_id = {record["pulseId"]: record for record in records}
-    chain: list[dict[str, Any]] = []
-    current = latest
-    while current is not None:
-        chain.append(current)
-        parent = current.get("causalParent")
-        current = by_id.get(parent) if parent else None
-    chain.reverse()
+    action = None if canonical_task["Status"].casefold() == "done" else latest["nextAction"]
     packet = {
         "schemaVersion": "1.0",
         "route": "handoff",
@@ -924,42 +907,44 @@ def _handoff_packet(
         "lifecycleSource": "tasks.md",
         "canonicalTask": canonical_task,
         "latestPulse": latest,
-        "nextAction": latest["nextAction"],
-        "executionNextAction": latest["nextAction"],
-        "nextActionSource": "execution-pulse",
-        "executionOnly": True,
+        "nextAction": action,
+        "executionNextAction": action,
+        "nextActionSource": "execution-pulse" if action is not None else None,
+        "executionOnly": action is not None,
         "budgetRemaining": latest["budgetRemaining"],
         "evidenceRef": latest["evidenceRef"],
         "causalParent": latest.get("causalParent"),
-        "causalChain": chain,
-        "truncated": False,
+        "causalChain": [],
+        "truncated": True,
     }
-    while True:
-        encoded = json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        if len(encoded.encode("utf-8")) <= max_bytes:
-            packet["bytes"] = len(encoded.encode("utf-8"))
-            packet["maxBytes"] = max_bytes
-            packet["content"] = encoded
-            return packet
-        if len(packet["causalChain"]) > 1:
-            packet["causalChain"] = packet["causalChain"][1:]
-            packet["truncated"] = True
-            continue
-        packet["causalChain"] = []
-        packet["latestPulse"] = {"pulseId": latest["pulseId"], "taskId": latest["taskId"], "nextAction": latest["nextAction"], "budgetRemaining": latest["budgetRemaining"], "causalParent": latest.get("causalParent")}
-        packet["truncated"] = True
-        encoded = json.dumps(packet, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-        if len(encoded.encode("utf-8")) <= max_bytes:
-            packet["bytes"] = len(encoded.encode("utf-8"))
-            packet["maxBytes"] = max_bytes
-            packet["content"] = encoded
-            return packet
-        if max_bytes <= 0:
-            packet["bytes"] = 0
-            packet["maxBytes"] = max_bytes
-            packet["content"] = None
-            return packet
+
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+    # Count each link once, newest first, including its comma. At the root
+    # "false" is one byte longer than "true". History remains historical even
+    # when the canonical task has closed.
+    used = len(encode(packet))
+    chain = packet["causalChain"]
+    current = latest
+    while current is not None:
+        parent = current.get("causalParent")
+        used += len(encode(current)) + bool(chain)
+        if used + (parent is None) > max_bytes:
+            break
+        chain.append(current)
+        current = next((r for r in earlier if r["pulseId"] == parent), None) if parent else None
+    chain.reverse()
+    packet["truncated"] = current is not None
+    if not chain:
+        packet["latestPulse"] = {key: latest.get(key) for key in
+                                 ("pulseId", "taskId", "nextAction", "budgetRemaining", "causalParent")}
+    encoded = encode(packet)
+    if len(encoded) > max_bytes > 0:
         raise ValueError("handoff byte budget is too small for required metadata")
+    packet.update(bytes=len(encoded) if max_bytes else 0, maxBytes=max_bytes,
+                  content=encoded.decode("utf-8") if max_bytes else None)
+    return packet
 
 
 def run_handoff(workspace: Path, task_id: str | None = None, max_bytes: int = HANDOFF_MAX_BYTES) -> dict[str, Any]:
@@ -969,9 +954,8 @@ def run_handoff(workspace: Path, task_id: str | None = None, max_bytes: int = HA
         raise FileNotFoundError(f"MissionCenter directory not found: {root}")
     bounded = min(max(0, int(max_bytes)), HANDOFF_MAX_BYTES)
     records = _read_execution_ledger(root)
-    requested_task = _canonical_task(root, task_id) if task_id is not None else None
-    selected = [record for record in records if task_id is None or record["taskId"].casefold() == task_id.strip().casefold()]
-    latest_task = _canonical_task(root, selected[-1]["taskId"]) if selected else requested_task
+    requested = task_id if task_id is not None else (records[-1]["taskId"] if records else None)
+    latest_task = _canonical_task(root, requested) if requested is not None else None
     return _handoff_packet(records, task_id, bounded, latest_task)
 
 
