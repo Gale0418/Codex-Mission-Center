@@ -6,7 +6,7 @@ Ask at most one blocking question at a time only when the mission completeness c
 
 ## Gate 2: Research, Expert Deliberation, Adaptive Optimization, and Design
 
-Run relevant local research, Prior Art, and early creative cross-domain work. Route consequential decisions through the Dynamic Expert Council Gate as `skip`, `council_lite`, or `council_full`; never force web research or role-play onto deterministic work. Then apply the Adaptive Optimization Gate: route to `skip`, `decision`, `hybrid`, `experimental`, or `research_spike` from the evidence in the current repository. Never invent metrics, bypass hard constraints, or auto-promote a candidate. Present two or three approaches, trade-offs, and a recommendation.
+Run relevant local research, Prior Art, and early creative cross-domain work. For market-sensitive product decisions, optionally use [Competitor Feedback Intelligence](competitor-feedback.md) to compare user pain, what competitors do well, stale/fake review risks and a falsifiable local test. Do not auto-enroll small fixes or equate third-party reports with verified defects. Route consequential decisions through the Dynamic Expert Council Gate as `skip`, `council_lite`, or `council_full`; never force web research or role-play onto deterministic work. Then apply the Adaptive Optimization Gate: route to `skip`, `decision`, `hybrid`, `experimental`, or `research_spike` from the evidence in the current repository. Never invent metrics, bypass hard constraints, or auto-promote a candidate. Present two or three approaches, trade-offs, and a recommendation.
 
 ## Gate 3: Task Draft Approval
 
@@ -18,7 +18,7 @@ Create or update the local workspace, assign stable IDs and dependencies, and se
 
 ## Gate 5: Execute
 
-Implement one bounded slice. Keep changes small, update task state when facts change, and expose blockers rather than hiding them.
+Implement one bounded slice. Keep changes small, update task state when facts change, and expose blockers rather than hiding them. If the user has requested [Product Excellence](product-excellence.md), run its implementation-side polish passes inside the approved slice/milestone before final local verification and applicable CodeRabbit/Council review. [Full Capability](full-capability.md) is an optional execution overlay, not a lifecycle or authorization change. Do not send writable polish instructions to read-only critics.
 
 ## Gate 6: Review
 

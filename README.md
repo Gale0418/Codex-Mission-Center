@@ -310,3 +310,11 @@ Released under the [MIT License](LICENSE).
 ## Optional external Skill OTA maintenance
 
 Use the [optional update tool](tools/skill-ota/README.md) to verify a download. The Rust plugin stays offline and uses its native installer and rollback receipts.
+
+## Optional competitor review research
+
+Use [Competitor Feedback Intelligence](skills/mission-center/references/competitor-feedback.md) within the existing Prior Art gate for meaningful product and market decisions. Review dated public praise and complaints, versions, audience, selection bias and switching costs. Convert findings to falsifiable local tests rather than automatic requirements. No crawler, background monitoring, or new lifecycle authority.
+
+## Optional Product Excellence and Full Capability
+
+With the Skill invoked, request ` /product-excellence ` (four cumulative polish lenses), a specific polish lens, or ` /full-capability ` (select all useful authorized capabilities). The natural-language trigger `盡可能把你所有能力都用上` is supported as an instruction to the loaded Skill, not a native slash command. See [product protocol](skills/mission-center/references/product-excellence.md) and [capability overlay](skills/mission-center/references/full-capability.md). Actual implementation and verification stay within the approved scope, precede independent critique, and never bypass completion gates. These are source-level features, not a new released native binary.

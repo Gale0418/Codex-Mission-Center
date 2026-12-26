@@ -288,3 +288,11 @@ Release checklist 另涵蓋 bootstrap、doctor、publish dry-run、publish verif
 ## 選用技能版本維護
 
 [獨立 source-only OTA companion](tools/skill-ota/README.md) 提供明確授權的版本檢查、驗證下載、通道與 metadata Doctor。正式 Rust Plugin 維持離線，安裝與回滾沿用原生 receipt 契約。
+
+## 市場調查與競品網友心得（選用）
+
+重大產品決策可透過[競品評論調查](skills/mission-center/references/competitor-feedback.md)整理類似程式的好評、抱怨、已修復缺陷、使用族群與切換成本；先核對來源、版本和日期，再轉成最小可驗證需求。不是自動背景爬蟲，不會把網友抱怨直接寫進任務狀態。
+
+## 選用：四天王與全能力動員
+
+啟用 Mission Center Skill 後，可要求 `/product-excellence`（審美、體驗、價值、樂趣累積精修）或 `/full-capability`，也可直接說「盡可能把你所有能力都用上」。這是 Skill 路由意圖，不是原生 CLI 指令或新增權限。[產品精修](skills/mission-center/references/product-excellence.md)／[全能力動員](skills/mission-center/references/full-capability.md)。只在授權範圍內改動、實測、保留前輪優點，沿用獨立評論與 Done 閘門。

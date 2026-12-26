@@ -20,9 +20,11 @@ Mission Center 僅處理 `./MissionCenter/`，不掃描、註冊、監控或合�
 
 ## 依風險加深
 
-先查本地證據；新依賴、高成本架構、現行規範或相容性風險才依 [研究](references/research-protocol.md) 做 Prior Art／主要來源／授權／Clean-room 判斷。
+先查本地證據；新依賴、高成本架構、現行規範或相容性風險才依 [研究](references/research-protocol.md) 做 Prior Art／主要來源／授權／Clean-room 判斷。產品決策需市場回饋時按需讀[競品評論](references/competitor-feedback.md)，小修不必強制搜尋。
 
 開放式發想才用 [創意智囊](references/intake-council.md)；重大決策依 [動態專家智囊](references/dynamic-expert-council.md) 選 skip／lite／full。真實子代理與 Shadow 試驗依[協作授權](references/agent-orchestration.md)沿用既有授權；不重問額度或時間。有指標、硬限制、預算與停止規則才做 [最佳化](references/optimization-protocol.md)／實驗；否則研究／決策，不偽造數值最佳解。
+
+- **精修／全能力**：明確要求四天王、`/product-excellence` 或單項精修時讀[極致產品](references/product-excellence.md)；「盡可能把你所有能力都用上」或 `/full-capability` 讀[全能力動員](references/full-capability.md)。只在實際要求執行時啟用，引用／否定不觸發；不自動授權。
 
 ## 任務與 Runtime 分離
 
